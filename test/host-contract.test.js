@@ -43,7 +43,10 @@ test('真实 V4 主回合使用无工具模型流，持续返工最多一次', a
 })
 
 test('子回合、非用户来源、缺模型服务都不启动审查', async () => {
-  for (const options of [{ depth: 1 }, { source: 'plugin:fixture' }, { llm: false, legacyReject: true }]) {
+  // Subagent turns are audited on their own account since 1ab0b0e+ (see
+  // subagent.test.js); what stays forbidden here: a non-user source at the root,
+  // and a missing model service.
+  for (const options of [{ source: 'plugin:fixture' }, { llm: false, legacyReject: true }]) {
     const f = fixture(options)
     await f.run()
     assert.equal(f.requests.length + f.legacyCalls.length + f.steered.length, 0)
