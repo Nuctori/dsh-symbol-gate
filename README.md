@@ -28,6 +28,25 @@ agent/turn-stopping
 - **失败即放行**：模型缺失、超时、未完成、输出非法 → 全部 pass，绝不打断收尾。
 - **minor 不拦**：只有 blocker/major 触发注入。
 
+## 验证器（falsifier）
+
+判官只拿到 diff，却会对它**没看见**的东西下结论；验证器只干一件事：**用同一份证据反驳判官**。它从不新增发现，也从不删除发现。
+
+| 层 | 依据 | 覆盖 | 能驳什么 |
+|---|---|---|---|
+| T0（已实现，零依赖） | 判官拿到的同一份 diff | 全部语言 | 指向本轮未改动路径的发现；称某绑定「未被使用」却在本轮改动里出现 ≥2 次的发现 |
+| T0.5（未实现） | tree-sitter 语法树 | 全部语言 | 文件内声明/引用、注释与字符串里的同名 token |
+| T1（未实现） | TypeScript LanguageService | JS/TS | 跨文件引用、`export *`、别名、`paths` |
+| T2（未实现，opt-in） | 用户配置的 LSP | 对应语言 | 同上，跨语言 |
+
+三条不变量，对所有层都成立：
+
+- **只降级**：blocker/major → minor，修法原样保留并标注降级理由；绝不删除发现。漏掉真 blocker 不可挽回，多留一条 minor 只是噪音。
+- **不确定就弃权**：只有对该声明**完备**的证据才允许反驳。查不到 ≠ 没有。
+- **验证器坏了也不能丢发现**：provider 抛错、超时、索引缺失 → 原样放行。
+
+关闭方式：`falsify: false`。
+
 ## checklist（判定者的固定清单）
 
 | 维度 | 检查 |
@@ -91,6 +110,7 @@ desktop 走桌面端插件管理，或手工改 profile 后 `pnpm install`（见
 | `maxFindings` | `5` | 保留的 findings 上限 |
 | `mutationTools` | `['edit','write']` | 视为代码改动的工具名 |
 | `steer` | `true` | 有问题时是否 steer 主 agent 先修 |
+| `falsify` | `true` | 用判官自己的证据反驳它（只降级，不删除） |
 | `style` | `false` | 是否附加四条形式化风格检查（固定 minor，不阻塞） |
 
 ## 测试
