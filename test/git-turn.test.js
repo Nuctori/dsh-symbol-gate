@@ -169,3 +169,9 @@ test('路径按 Git 快照口径归一化：看得见的丢弃入参，仓内未
   assert.ok(files.includes(join('src', 'ignored.ts')))
   assert.ok(files.includes(resolve(process.cwd(), 'outside', 'x.ts')))
 })
+
+test('采集结果缺 visible 时不当作“都看得见”，入参照样进审计', () => {
+  const cwd = resolve(process.cwd(), 'repo-under-test')
+  const merged = mergeChanges({ cwd, changes: [] }, [{ file: join('src', 'a.ts'), added: 'never dropped' }])
+  assert.deepEqual(merged.map((change) => change.added), ['never dropped'])
+})
