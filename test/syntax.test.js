@@ -26,15 +26,16 @@ test('T0.5 语言不支持 / 文本为空时返回 null（弃权，不是猜 0�
 test('语法树看见真实引用 → 反驳（降级），而不是放行', async () => {
   const syntax = createSyntax()
   await syntax.ready
-  const out = falsify([finding()], [change('src/worker.ts', 'const fd = open()\nclose(fd)')], { refute: syntax.refute })
+  const out = falsify([finding()], [change('src/worker.ts', 'const fd = open()\nclose(fd)')], { sameFile: syntax.refute })
   assert.equal(out[0].severity, 'minor')
   assert.match(out[0].why, /被使用 2 次/)
 })
 
-test('T0 会被注释骗到、T0.5 拦得住：注释里的同名不再构成反驳', async () => {
+test('T0 数得到行尾注释里的同名，T0.5 数不到：这就是语法层的净收益', async () => {
   const syntax = createSyntax()
   await syntax.ready
-  const changes = [change('src/worker.ts', 'const fd = open()\n// fd 待接 close')]
-  assert.equal(falsify([finding()], changes)[0].severity, 'minor', 'T0 的字符串计数会误判（已知过度）')
-  assert.equal(falsify([finding()], changes, { refute: syntax.refute })[0].severity, 'major', 'T0.5 判过之后压住下层')
+  const changes = [change('src/worker.ts', 'const fd = open() // fd 待接 close')]
+  assert.equal(falsify([finding()], changes)[0].severity, 'minor', 'T0 的文本计数把行尾注释也算成一次使用')
+  const out = falsify([finding()], changes, { sameFile: syntax.refute })
+  assert.equal(out[0].severity, 'major', '语法层判过之后不再由文本计数裁决')
 })
