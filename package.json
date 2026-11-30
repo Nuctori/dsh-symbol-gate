@@ -34,5 +34,9 @@
     "code-audit",
     "type-theory"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.20.8"
+  }
 }

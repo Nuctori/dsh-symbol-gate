@@ -23,6 +23,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Install dependencies
+        run: npm ci
       - name: Run full regression suite
         run: npm test
       - name: Run plugin turn E2E with real Git and shell
