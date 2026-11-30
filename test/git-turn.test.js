@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { apply } from '../lib/index.js'
+import { mergeChanges } from '../lib/git-turn.js'
 
 /**
  * A turn fixture with a real Git repository, so the net-change collector and the
@@ -52,7 +53,7 @@ function fixture(t, { repo = true, config = {} } = {}) {
   return {
     cwd, git, disk, prompts, events,
     start: () => handlers.get('agent/pre-step')({ agent, turn: 1, step: 1 }, () => ({ kind: 'continue' })),
-    stop: () => handlers.get('agent/turn-stopping')({ agent, turn: 1 }),
+    stop: (signal) => handlers.get('agent/turn-stopping')({ agent, turn: 1, signal }),
     write: (file_path, content) => events.push({ type: 'tool/call', seq: events.length + 1, data: { name: 'write', arguments: JSON.stringify({ file_path, content }) } }),
     edit: (file_path, old_string, new_string) => events.push({ type: 'tool/call', seq: events.length + 1, data: { name: 'edit', arguments: JSON.stringify({ file_path, old_string, new_string }) } }),
   }
@@ -133,4 +134,38 @@ test('Git 预算不足时不审工作树，但保留工具入参兜底', async (
   await f.stop()
   assert.equal(f.prompts.length, 1)
   assert.match(f.prompts[0], /budget payload/)
+})
+
+test('Git 采集中取消后，同回合重试仍能审到仅 Shell 写入的变化', async (t) => {
+  const f = fixture(t)
+  await f.start()
+  f.disk('new.js', 'shell-only retry evidence\n')
+  const controller = new AbortController()
+  const stopped = f.stop(controller.signal)
+  controller.abort()
+  await stopped
+  assert.equal(f.prompts.length, 0)
+  await f.stop()
+  assert.equal(f.prompts.length, 1)
+  assert.match(f.prompts[0], /shell-only retry evidence/)
+})
+
+test('路径按 Git 快照口径归一化：看得见的丢弃入参，仓内未收录与仓外保留', () => {
+  const cwd = resolve(process.cwd(), 'repo-under-test')
+  const merged = mergeChanges(
+    { cwd, changes: [], visible: new Set(['src/a.ts']) },
+    [
+      // Backslash/slash folding is unconditional: Git prints '/', hosts pass '\'.
+      { file: join('src', 'a.ts'), added: 'visible through the platform separator' },
+      // Case folding only matches what Windows itself considers one file.
+      { file: 'SRC/A.TS', added: 'visible through case folding on Windows' },
+      { file: join('src', 'ignored.ts'), added: 'in the repo but absent from the snapshot' },
+      { file: resolve(process.cwd(), 'outside', 'x.ts'), added: 'outside the repository' },
+    ],
+  )
+  const files = merged.map((change) => change.file)
+  assert.ok(!files.includes(join('src', 'a.ts')))
+  assert.equal(files.includes('SRC/A.TS'), process.platform !== 'win32')
+  assert.ok(files.includes(join('src', 'ignored.ts')))
+  assert.ok(files.includes(resolve(process.cwd(), 'outside', 'x.ts')))
 })
