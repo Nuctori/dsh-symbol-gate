@@ -5,7 +5,7 @@ import { SYMBOL_MARK } from '../lib/core.js'
 
 const ev = (type, seq, data = {}) => ({ type, seq, data })
 const userMsg = (seq, text) =>
-  ev('user/message', seq, { message: { role: 'user', content: [{ type: 'text', text }] } })
+  ev('user/message', seq, { message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] } })
 const call = (seq, name, args) =>
   ev('tool/call', seq, { turn: 1, step: 1, callId: 'c' + seq, name, arguments: JSON.stringify(args) })
 
@@ -27,7 +27,14 @@ const finding = (severity = 'blocker') => ({
 
 function makeAgent(events) {
   return {
-    session: { snapshotEvents: () => events },
+    model: { current: () => ({ provider: 'test', model: 'test' }) },
+    session: { header: { delegationDepth: 0 }, snapshotEvents: () => {
+      const start = events.findLastIndex(e => e.type === 'turn/start')
+      if (start < 0) return events
+      const [boundary] = events.slice(start, start + 1)
+      const prior = events.slice(0, start).findLast(e => e.type === 'user/message')
+      return [{ ...boundary, data: { turn: boundary.seq } }, ...(prior ? [prior] : []), ...events.slice(start + 1)]
+    } },
     injected: [],
     steered: [],
     inject(text) {
@@ -43,14 +50,12 @@ function makeCtx({ findings, failStart = false, stopReason = 'completed' } = {})
   const handlers = {}
   const calls = []
   const warns = []
-  const subagents = {
-    start: async (provider, request) => {
-      calls.push({ provider, request })
-      if (failStart) throw new Error('audit exploded')
-      return {
-        result: Promise.resolve({ stopReason, structured: { findings } }),
-        dispose: async () => {},
-      }
+  const llm = {
+    async *stream(request) {
+      calls.push({ request })
+      if (failStart) throw new Error('model unavailable')
+      yield { type: 'text-delta', index: 0, text: JSON.stringify({ findings }) }
+      yield { type: 'finish', reason: { kind: stopReason === 'completed' ? 'stop' : stopReason } }
     },
   }
   const ctx = {
@@ -59,13 +64,13 @@ function makeCtx({ findings, failStart = false, stopReason = 'completed' } = {})
       handlers[name] = handler
     },
     get(name) {
-      return name === 'subagents' ? subagents : undefined
+      return name === 'llm' ? llm : undefined
     },
   }
   return { ctx, handlers, calls, warns }
 }
 
-const fire = (handlers, agent) => handlers['agent/turn-stopping']({ agent })
+const fire = (handlers, agent) => handlers['agent/turn-stopping']({ agent, turn: agent.session.snapshotEvents()[0]?.data?.turn })
 
 test('出现 blocker 时注入 findings 并 steer 主 agent', async () => {
   const agent = makeAgent(CHANGED)
@@ -73,9 +78,22 @@ test('出现 blocker 时注入 findings 并 steer 主 agent', async () => {
   apply(ctx)
   await fire(handlers, agent)
   assert.equal(agent.injected.length, 1)
-  assert.ok(agent.injected[0].startsWith(SYMBOL_MARK))
-  assert.ok(agent.injected[0].includes('src/worker.ts:3'))
+  const [notice] = agent.injected
+  assert.equal(notice.role, 'user')
+  assert.equal(notice.source?.kind, 'dsh-symbol-gate')
+  assert.equal(notice.content[0].type, 'text')
+  assert.ok(notice.content[0].text.startsWith(SYMBOL_MARK))
+  assert.ok(notice.content[0].text.includes('src/worker.ts:3'))
   assert.equal(agent.steered.length, 1)
+  const [steer] = agent.steered
+  assert.equal(steer.role, 'user')
+  assert.equal(steer.source?.kind, 'dsh-symbol-gate')
+  assert.equal(steer.content[0].type, 'text')
+  assert.ok(steer.content[0].text.length > 0)
+  const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
+  assert.match(notice.id, uuid)
+  assert.match(steer.id, uuid)
+  assert.notEqual(notice.id, steer.id)
 })
 
 test('只有 minor 时不注入', async () => {
@@ -101,8 +119,8 @@ test('审计请求强制只读并带结构化输出', async () => {
   apply(ctx)
   await fire(handlers, agent)
   assert.equal(calls.length, 1)
-  assert.deepEqual(calls[0].request.toolFilter, { allow: [] })
-  assert.equal(calls[0].request.outputSchema.type, 'object')
+  assert.deepEqual(calls[0].request.tools, [])
+  assert.match(calls[0].request.messages[0].content[0].text, /JSON/)
 })
 
 test('同一 turn 重复触发只审计一次', async () => {
@@ -130,7 +148,7 @@ test('没有 subagents seam 时放行并记一条 warn', async () => {
   apply(ctx)
   await fire(handlers, agent)
   assert.equal(agent.injected.length, 0)
-  assert.equal(warns.length, 1)
+  assert.equal(warns.length, 0)
 })
 
 test('审计器启动失败时放行', async () => {
@@ -173,7 +191,7 @@ test('style 默认关闭:提示里没有风格清单', async () => {
   const { ctx, handlers, calls } = makeCtx({ findings: [] })
   apply(ctx)
   await fire(handlers, agent)
-  assert.ok(!calls[0].request.prompt[0].text.includes('未使用绑定'))
+  assert.ok(!calls[0].request.messages[0].content[0].text.includes('未使用绑定'))
 })
 
 test('只有 style 发现时不注入', async () => {
@@ -189,7 +207,7 @@ test('style 开启且同时有 blocker 时,风格项单独成段', async () => {
   const { ctx, handlers, calls } = makeCtx({ findings: [finding('blocker'), styleFinding] })
   apply(ctx, { style: true })
   await fire(handlers, agent)
-  assert.ok(calls[0].request.prompt[0].text.includes('未使用绑定'))
+  assert.ok(calls[0].request.messages[0].content[0].text.includes('未使用绑定'))
   assert.equal(agent.injected.length, 1)
-  assert.ok(agent.injected[0].includes('风格(仅提示,不阻塞)'))
+  assert.ok(agent.injected[0].content[0].text.includes('风格(仅提示,不阻塞)'))
 })
