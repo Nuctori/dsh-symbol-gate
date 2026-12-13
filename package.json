@@ -1,6 +1,6 @@
 {
   "name": "dsh-symbol-gate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "type": "module",
   "description": "Turn-end code gate for DeepSeek Harness: one read-only LLM audit of this turn's diff against a type-theory checklist (binding, resource linearity, effects, assertion honesty, exhaustiveness).",

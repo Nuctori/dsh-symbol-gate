@@ -12,7 +12,8 @@ const call = (seq, name, args) =>
 const CHANGED = [
   userMsg(1, '把 worker 的资源关掉'),
   ev('turn/start', 2),
-  call(3, 'edit', { file_path: 'src/worker.ts', old_string: 'open()', new_string: 'open()' }),
+  call(3, 'edit', { file_path: 'src/worker.ts', old_string: 'start()', new_string: 'open()' }),
+  ev('tool/result', 4, { message: { source: { callId: 'c3' } } }),
 ]
 
 const finding = (severity = 'blocker') => ({
@@ -210,4 +211,60 @@ test('style 开启且同时有 blocker 时,风格项单独成段', async () => {
   assert.ok(calls[0].request.messages[0].content[0].text.includes('未使用绑定'))
   assert.equal(agent.injected.length, 1)
   assert.ok(agent.injected[0].content[0].text.includes('风格(仅提示,不阻塞)'))
+})
+
+
+test('skip docs, no-op, failed and unfinished calls before review', async () => {
+  const { ctx, handlers, calls } = makeCtx({ findings: [] })
+  apply(ctx)
+  for (const [file_path, old_string, result] of [
+    ['guide.MD', 'a', true], ['notes.txt', 'a', true], ['data.json', 'a', true],
+    ['src.ts', 'b', true], ['src.ts', 'a', false], ['src.ts', 'a', null],
+  ]) {
+    const events = [...CHANGED.slice(0, 2), call(3, 'edit', { file_path, old_string, new_string: 'b' })]
+    if (result !== null) events.push(ev('tool/result', 4, { message: { source: { callId: 'c3' }, isError: !result } }))
+    await fire(handlers, makeAgent(events))
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('same session skips repeated diffs, but not a new session or a different truncated tail', async () => {
+  const { ctx, handlers, calls } = makeCtx({ findings: [] })
+  apply(ctx, { maxFileChars: 4 })
+  const events = [...CHANGED], agent = makeAgent(events)
+  await fire(handlers, agent)
+  events.push(ev('turn/start', 5), ...CHANGED.slice(2))
+  await fire(handlers, agent)
+  assert.equal(calls.length, 1)
+  events.push(ev('turn/start', 6), call(3, 'edit', { file_path: 'src/worker.ts', old_string: 'start()', new_string: 'open(2)' }), CHANGED[3])
+  await fire(handlers, agent)
+  await fire(handlers, makeAgent(events))
+  assert.equal(calls.length, 3)
+})
+
+test('zero fixes is report-only; a changed repair can be reviewed up to the hard cap', async () => {
+  for (const maxFixRounds of [0, 1, 2, 99]) {
+    const { ctx, handlers, calls } = makeCtx({ findings: [finding()] })
+    apply(ctx, { maxFixRounds })
+    const events = [...CHANGED], agent = makeAgent(events)
+    for (let i = 5; i < 10; i++) {
+      await Promise.all([fire(handlers, agent), fire(handlers, agent)])
+      await fire(handlers, agent)
+      events.push(call(i, 'write', { file_path: 'src/worker.ts', content: 'open(' + i + ')' }),
+        ev('tool/result', i + 10, { message: { source: { callId: 'c' + i } } }))
+    }
+    assert.equal(agent.steered.length, Math.min(maxFixRounds, 3))
+    assert.equal(calls.length, Math.max(1, Math.min(maxFixRounds, 3)))
+    if (!maxFixRounds) assert.match(agent.injected[0].content[0].text, /仅报告/)
+  }
+})
+
+test('failed model call does not poison a later turn with the same diff', async () => {
+  const { ctx, handlers, calls } = makeCtx({ failStart: true })
+  const events = [...CHANGED], agent = makeAgent(events)
+  apply(ctx)
+  await fire(handlers, agent)
+  events.push(ev('turn/start', 5), ...CHANGED.slice(2))
+  await fire(handlers, agent)
+  assert.equal(calls.length, 2)
 })

@@ -139,6 +139,7 @@ test('Git 预算不足时不审工作树，但保留工具入参兜底', async (
 test('Git 采集中取消后，同回合重试仍能审到仅 Shell 写入的变化', async (t) => {
   const f = fixture(t)
   await f.start()
+  f.events.push({ type: 'tool/call', data: { name: 'pwsh' } })
   f.disk('new.js', 'shell-only retry evidence\n')
   const controller = new AbortController()
   const stopped = f.stop(controller.signal)
@@ -174,4 +175,41 @@ test('采集结果缺 visible 时不当作“都看得见”，入参照样进�
   const cwd = resolve(process.cwd(), 'repo-under-test')
   const merged = mergeChanges({ cwd, changes: [] }, [{ file: join('src', 'a.ts'), added: 'never dropped' }])
   assert.deepEqual(merged.map((change) => change.added), ['never dropped'])
+})
+
+
+test('discussion and read-only turns ignore concurrent edits', async t => {
+  const f = fixture(t)
+  await f.start()
+  f.disk('tracked.js', 'unrelated')
+  await f.stop()
+  f.events.push({ type: 'tool/call', data: { name: 'read' } })
+  await f.stop()
+  f.write('README.md', 'documentation')
+  await f.stop()
+  assert.equal(f.prompts.length, 0)
+})
+
+test('shell-only edits keep Lua but exclude documents before snapshot budgets', async t => {
+  const f = fixture(t, { config: { gitMaxBytes: 100 } })
+  await f.start()
+  f.events.push({ type: 'tool/call', data: { name: 'bash' } })
+  f.disk('README.md', 'private docs'.repeat(500))
+  await f.stop()
+  assert.equal(f.prompts.length, 0)
+  f.disk('server.lua', 'return 42')
+  await f.stop()
+  assert.equal(f.prompts.length, 1)
+  assert.match(f.prompts[0], /server.lua/)
+  assert.doesNotMatch(f.prompts[0], /private docs/)
+})
+
+test('empty write can remove real code in a Git workspace', async t => {
+  const f = fixture(t)
+  await f.start()
+  f.write('tracked.js', '')
+  f.disk('tracked.js', '')
+  await f.stop()
+  assert.equal(f.prompts.length, 1)
+  assert.match(f.prompts[0], /tracked value/)
 })
