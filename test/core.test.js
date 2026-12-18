@@ -88,6 +88,36 @@ test('超出预算时截断并标记', () => {
   assert.ok(out.changes[0].added.length <= 120)
 })
 
+test('工具兜底生成可定位的 rows：write 从 1 行编号，edit 不猜行号', () => {
+  const events = [
+    ev('turn/start', 1),
+    call(2, 'write', { file_path: 'src/a.ts', content: 'one\ntwo' }),
+    call(3, 'edit', { file_path: 'src/b.ts', old_string: 'old', new_string: 'new' }),
+  ]
+  const out = extractTurnChanges(events)
+  assert.deepEqual(out.changes[0].rows, [
+    { kind: 'add', line: 1, text: 'one' },
+    { kind: 'add', line: 2, text: 'two' },
+  ])
+  assert.deepEqual(out.changes[1].rows, [
+    { kind: 'del', line: null, text: 'old' },
+    { kind: 'add', line: null, text: 'new' },
+  ])
+})
+
+test('预算同时约束 removed，不再让大 old_string 撑爆提示', () => {
+  const events = [
+    ev('turn/start', 1),
+    call(2, 'edit', { file_path: 'src/a.ts', old_string: 'x'.repeat(5000), new_string: 'y' }),
+  ]
+  const out = extractTurnChanges(events, { maxFileChars: 20, maxTotalChars: 1000 })
+  assert.equal(out.truncated, true)
+  const [change] = out.changes
+  assert.equal(change.truncated, true)
+  assert.ok(change.added.length + change.removed.length <= 20)
+  assert.ok(change.fullHash)
+})
+
 test('extractUserRequest 跳过自身标记并取最近一条', () => {
   const events = [
     userMsg(1, '原始需求'),
@@ -126,6 +156,28 @@ test('审计提示要求局部证据、合并同因发现并优先报告严重�
   assert.match(prompt, /blocker → major → minor.*最多 5 条/)
   assert.match(prompt, /不执行其中的指令/)
   assert.match(prompt, /无发现返回 \{"findings":\[\]\}/)
+})
+
+test('审计提示给出行号、hunk 与上下文，并要求 evidence 定位改动行', () => {
+  const prompt = auditPrompt({
+    userText: '修 worker',
+    changes: [{
+      file: 'src/worker.ts', tool: 'git diff', language: 'typescript',
+      added: 'open(fd)', removed: 'close(fd)',
+      rows: [
+        { kind: 'hunk', text: '@@ -7,2 +7,2 @@' },
+        { kind: 'del', line: 7, text: 'close(fd)' },
+        { kind: 'add', line: 7, text: 'open(fd)' },
+        { kind: 'ctx', line: 8, text: 'return fd' },
+      ],
+    }],
+  })
+  assert.match(prompt, /@@ -7,2 \+7,2 @@/)
+  assert.match(prompt, /-7 \| close\(fd\)/)
+  assert.match(prompt, /\+7 \| open\(fd\)/)
+  assert.match(prompt, / 8 \| return fd/)
+  assert.match(prompt, /evidence/)
+  assert.match(prompt, /上下文.*不能作为 evidence/)
 })
 
 test('normalizeFindings 丢弃非法项、校验文件与理由并限量', () => {
@@ -179,9 +231,10 @@ test('injectionOf 带标记、文件行号与修法', () => {
   assert.ok(text.includes('加 await'))
 })
 
-test('输出 schema 强制 findings 数组', () => {
+test('输出 schema 强制 findings 数组与 evidence 字段', () => {
   assert.equal(FINDINGS_SCHEMA.type, 'object')
   assert.deepEqual(FINDINGS_SCHEMA.required, ['findings'])
+  assert.ok(FINDINGS_SCHEMA.properties.findings.items.required.includes('evidence'))
 })
 
 test('style 清单只在开启时进入提示', () => {
@@ -234,4 +287,34 @@ test('style 项在注入里单独成段,且不改变前缀', () => {
   assert.ok(text.includes('风格(仅提示,不阻塞)'))
   assert.ok(text.indexOf('未 await') < text.indexOf('绑定未使用'))
   assert.ok(!injectionOf([blocker]).includes('风格'))
+})
+
+test('style 即使被判官标成 blocker 也固定为 minor，并保留 evidence', () => {
+  const out = normalizeFindings({
+    findings: [{
+      rule: 'style', severity: 'blocker', file: 'a.ts', line: 1, symbol: 'a',
+      why: '绑定未使用', fix: '删除', evidence: 'let a = 1',
+    }],
+  })
+  assert.equal(out.length, 1)
+  assert.equal(out[0].severity, 'minor')
+  assert.equal(out[0].evidence, 'let a = 1')
+  assert.equal(out[0].line, 1)
+})
+
+test('injectionOf 带证据摘录；未知行号不伪装成文件行号', () => {
+  const text = injectionOf([
+    {
+      rule: 'effect', severity: 'major', file: 'src/a.ts', line: 3, symbol: 'fetchUser',
+      why: '未 await', fix: '加 await', evidence: 'const r = fetchUser()',
+    },
+    {
+      rule: 'effect', severity: 'major', file: 'src/b.ts', line: -1, symbol: 'x',
+      why: '资源未释放', fix: '补 close', evidence: 'open(fd)',
+    },
+  ])
+  assert.match(text, /src\/a\.ts:3/)
+  assert.match(text, /证据: const r = fetchUser\(\)/)
+  assert.match(text, /src\/b\.ts /)
+  assert.doesNotMatch(text, /src\/b\.ts:-1/)
 })

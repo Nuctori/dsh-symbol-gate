@@ -70,3 +70,21 @@ test('混合情形：被反驳的降级、其余照旧，注入里保留判官�
   assert.match(text, /补 close/)
   assert.match(text, /src\/invented\.ts/)
 })
+
+test('证据引用不到改动行时降级且不注入', async () => {
+  const gate = run({ findings: [finding({ evidence: 'bogus()' })] })
+  await gate.stop()
+  assert.equal(gate.prompts.length, 1)
+  assert.equal(gate.agent.injected.length, 0)
+  assert.equal(gate.agent.steered.length, 0)
+})
+
+test('工具兜底 edit 证据命中：注入带证据摘录，不伪造行号', async () => {
+  const gate = run({ findings: [finding({ line: 42, evidence: 'b' })] })
+  await gate.stop()
+  assert.equal(gate.agent.injected.length, 1)
+  const text = gate.agent.injected[0].content[0].text
+  assert.match(text, /src\/worker\.ts /)
+  assert.doesNotMatch(text, /src\/worker\.ts:-1/)
+  assert.match(text, /证据: b/)
+})

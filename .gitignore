@@ -5,3 +5,6 @@ coverage/
 .env
 .env.*
 .codegraph/
+tools/CSharpContext/bin/
+tools/CSharpContext/obj/
+tools/CSharpContext/dist/

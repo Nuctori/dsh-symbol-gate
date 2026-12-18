@@ -15,7 +15,7 @@ import { mergeChanges } from '../lib/git-turn.js'
  * appended to the session log; writing them to disk is the caller's job when the
  * case is about a change that actually landed.
  */
-function fixture(t, { repo = true, config = {} } = {}) {
+function fixture(t, { repo = true, config = {}, findings = [] } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'symbol-gate-turn-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd })
@@ -41,7 +41,7 @@ function fixture(t, { repo = true, config = {} } = {}) {
   const llm = {
     async *stream(request) {
       prompts.push(request.messages[0].content[0].text)
-      yield { type: 'text-delta', index: 0, text: JSON.stringify({ findings: [] }) }
+      yield { type: 'text-delta', index: 0, text: JSON.stringify({ findings }) }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   }
@@ -51,7 +51,7 @@ function fixture(t, { repo = true, config = {} } = {}) {
     get: (name) => (name === 'llm' ? llm : undefined),
   }, config)
   return {
-    cwd, git, disk, prompts, events,
+    cwd, git, disk, prompts, events, injected: agent.injected,
     start: () => handlers.get('agent/pre-step')({ agent, turn: 1, step: 1 }, () => ({ kind: 'continue' })),
     stop: (signal) => handlers.get('agent/turn-stopping')({ agent, turn: 1, signal }),
     write: (file_path, content) => events.push({ type: 'tool/call', seq: events.length + 1, data: { name: 'write', arguments: JSON.stringify({ file_path, content }) } }),
@@ -59,7 +59,7 @@ function fixture(t, { repo = true, config = {} } = {}) {
   }
 }
 
-test('Git 净变化进入审计，未动的文件与暂存区内容不进入', async (t) => {
+test('Git 净变化进入审计，old 行以删除行出现并带 Git 行号', async (t) => {
   const f = fixture(t)
   await f.start()
   f.write('tracked.js', 'shell rewritten\n')
@@ -67,8 +67,43 @@ test('Git 净变化进入审计，未动的文件与暂存区内容不进入', a
   await f.stop()
   assert.equal(f.prompts.length, 1)
   assert.match(f.prompts[0], /shell rewritten/)
-  // 旧内容只作为「被替换的旧内容」出现，不是被当成新增。
-  assert.match(f.prompts[0], /被替换的旧内容:\n```\ntracked value/)
+  assert.match(f.prompts[0], /@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/)
+  // 旧内容只作为删除行出现，不是被当成新增。
+  assert.match(f.prompts[0], /-1 \| tracked value/)
+  assert.match(f.prompts[0], /\+1 \| shell rewritten/)
+})
+
+test('Git 提示保留编号上下文，context 不被当成改动行', async (t) => {
+  const f = fixture(t)
+  f.disk('tracked.js', 'a\nb\nc\nd\ne\n')
+  await f.start()
+  f.write('tracked.js', 'a\nb\nX\nd\ne\n')
+  f.disk('tracked.js', 'a\nb\nX\nd\ne\n')
+  await f.stop()
+  assert.equal(f.prompts.length, 1)
+  assert.match(f.prompts[0], /@@ -\d+,\d+ \+\d+,\d+ @@/)
+  assert.match(f.prompts[0], / 1 \| a/)
+  assert.match(f.prompts[0], / 2 \| b/)
+  assert.match(f.prompts[0], /-3 \| c/)
+  assert.match(f.prompts[0], /\+3 \| X/)
+  assert.match(f.prompts[0], / 4 \| d/)
+  assert.match(f.prompts[0], / 5 \| e/)
+})
+
+test('Git 行号从 evidence 重锚，注入使用真实文件行号', async (t) => {
+  const f = fixture(t, {
+    findings: [{
+      rule: 'effect', severity: 'major', file: 'tracked.js', line: 99, symbol: 'x',
+      why: '资源未释放', fix: '补 close', evidence: 'shell rewritten',
+    }],
+  })
+  await f.start()
+  f.write('tracked.js', 'shell rewritten\n')
+  f.disk('tracked.js', 'shell rewritten\n')
+  await f.stop()
+  assert.equal(f.injected.length, 1)
+  assert.match(f.injected[0].content[0].text, /tracked\.js:1/)
+  assert.match(f.injected[0].content[0].text, /证据: shell rewritten/)
 })
 
 test('工具改动被撤销、工作树无净变化时不审', async (t) => {

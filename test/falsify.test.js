@@ -82,3 +82,79 @@ test('provider 抛错时弃权，绝不因为验证器失败而丢掉 finding', 
   })
   assert.equal(out[0].severity, 'major')
 })
+
+const numbered = (file, rows, added, removed) =>
+  ({ file, tool: 'git diff', language: 'typescript', added, removed, rows })
+
+const workerRows = [
+  { kind: 'hunk', text: '@@ -10,2 +10,2 @@' },
+  { kind: 'del', line: 10, text: 'close(fd)' },
+  { kind: 'add', line: 10, text: 'open(fd)' },
+  { kind: 'ctx', line: 11, text: 'return fd' },
+]
+
+test('evidence 命中改动行：按引文重锚行号并规范化 evidence，severity 不变', () => {
+  const out = falsify([finding({
+    rule: 'effect', why: '资源未关闭', symbol: 'open', line: 99, evidence: '+10 | open(fd)',
+  })], [numbered('src/worker.ts', workerRows, 'open(fd)', 'close(fd)')])
+  assert.equal(out[0].severity, 'major')
+  assert.equal(out[0].line, 10)
+  assert.equal(out[0].evidence, 'open(fd)')
+})
+
+test('evidence 存在但改动里找不到 → 降级，不删除', () => {
+  const out = falsify([finding({
+    rule: 'effect', why: '资源未关闭', evidence: 'fabricated()',
+  })], [numbered('src/worker.ts', workerRows, 'open(fd)', 'close(fd)')])
+  assert.equal(out.length, 1)
+  assert.equal(out[0].severity, 'minor')
+  assert.match(out[0].why, /所引证据不在本轮改动里/)
+  assert.equal(out[0].fix, '删除该绑定')
+})
+
+test('没有 evidence 时弃权，不因格式缺失吞掉 blocker', () => {
+  const out = falsify([finding({
+    rule: 'effect', why: '资源未关闭', symbol: 'open',
+  })], [numbered('src/worker.ts', workerRows, 'open(fd)', 'close(fd)')])
+  assert.equal(out[0].severity, 'major')
+  assert.equal(out[0].why, '资源未关闭')
+})
+
+test('引用上下文行不算改动证据 → 降级', () => {
+  const out = falsify([finding({
+    rule: 'effect', why: '上下文里看起来没释放', evidence: 'return fd',
+  })], [numbered('src/worker.ts', workerRows, 'open(fd)', 'close(fd)')])
+  assert.equal(out[0].severity, 'minor')
+  assert.match(out[0].why, /所引证据不在本轮改动里/)
+})
+
+test('工具兜底 edit 无行号：证据命中后 line 归为 -1', () => {
+  const changes = [{
+    file: 'src/worker.ts', tool: 'edit', language: 'typescript',
+    added: 'open(fd)', removed: 'close(fd)',
+    rows: [
+      { kind: 'del', line: null, text: 'close(fd)' },
+      { kind: 'add', line: null, text: 'open(fd)' },
+    ],
+  }]
+  const out = falsify([finding({
+    rule: 'effect', why: '资源未关闭', line: 42, evidence: 'open(fd)',
+  })], changes)
+  assert.equal(out[0].severity, 'major')
+  assert.equal(out[0].line, -1)
+  assert.equal(out[0].evidence, 'open(fd)')
+})
+
+test('多行 evidence 必须来自同一连续改动块', () => {
+  const changes = [numbered('src/worker.ts', [
+    { kind: 'add', line: 5, text: 'const fd = open()' },
+    { kind: 'add', line: 6, text: 'await use(fd)' },
+  ], 'const fd = open()\nawait use(fd)', null)]
+  const out = falsify([finding({
+    rule: 'effect', why: '资源未关闭', line: 99,
+    evidence: 'const fd = open()\nawait use(fd)',
+  })], changes)
+  assert.equal(out[0].severity, 'major')
+  assert.equal(out[0].line, 5)
+  assert.equal(out[0].evidence, 'const fd = open()\nawait use(fd)')
+})
