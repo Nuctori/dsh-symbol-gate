@@ -4,7 +4,7 @@
 
 ## 它是什么，不是什么
 
-它是**反例检测器**，不是类型检查器。它不可能证明代码正确，只找出能从 diff 文本直接指认的、类型论上不可辩护的写法。C# 改动可以附带 Roslyn 语义上下文作为辅助理解，但上下文本身不是 evidence，也不能证明代码正确。任何“不确定”的推断都会被丢弃。
+它是**反例检测器**，不是类型检查器。它不可能证明代码正确，只找出能从 diff 文本直接指认、并能被当前上下文支持的风险。C# 改动可以附带 Roslyn 语义上下文作为辅助理解，但上下文本身不是 evidence，也不能证明代码正确。任何“不确定”的推断都会被丢弃。
 
 ## 机制
 
@@ -91,20 +91,44 @@ T0.5 需要 `web-tree-sitter` + `tree-sitter-wasms`（约 54 MB，全部语法�
 
 两个问题分开裁决：**同一文件**由 `sameFile` 层（语法树）负责，它判过就不再交给文本计数；**跨文件**由导入边层负责，永远单独问一遍。
 
-## checklist（判定者的固定清单）
+## checklist（可配置关注点，默认全选）
 
 | 维度 | 检查 |
 |---|---|
 | binding | 新增标识符是否有定义；引用是否指错符号；遮蔽是否误用 |
 | linearity | 资源是否恰好释放一次；异常/提前返回路径是否泄漏；是否重复释放 |
 | effect | Promise 是否 await；catch 是否吞错；finally 是否覆盖异常；错误类型是否丢失 |
-| assertion | `as any` / `as unknown` / `!` / `@ts-ignore` 是否掩盖不成立的假设 |
-| exhaustiveness | 联合类型的 switch/match 是否覆盖全部构造子 |
+| assertion | 强制转换或忽略诊断是否掩盖不成立的假设 |
+| exhaustiveness | 联合类型、枚举、协议消息或状态分支是否覆盖全部构造子 |
 | ordering | 校验是否先于副作用；部分失败是否留下半更新状态 |
+| contract | API、输入前置条件、返回后置条件、nullability 和错误契约是否被破坏 |
+| state | 状态机、不变量、重复调用、重入和部分完成是否留下非法状态 |
+| concurrency | 并发、取消、超时、锁、队列和回调是否有竞态/死锁/重复完成 |
+| lifecycle | 创建、订阅、注册的对象是否正确释放、退订和关闭 |
+| compatibility | 公开 API、配置、协议、持久化和序列化格式是否破坏兼容 |
+| security | 外部输入、权限、路径、密钥、注入和敏感日志是否越过信任边界 |
+| bounds | 重试、循环、递归、批量、缓存、并发和输入大小是否有可观察上界 |
+| observability | 错误、状态、指标和日志是否与真实结果一致、可诊断 |
+| determinism | 时间、随机数、并发顺序和环境依赖是否造成不稳定或不可复现副作用 |
 
 提示词要求每条发现都能从改动中指出触发条件和可观察后果；缺少上下文不当作缺陷。每条还必须带 `evidence` 引文，`line` 指向引文首行的文件行号（没有行号则 -1）。同根因、同修法合并，按严重度排序后最多报告 5 条。
 
-### 风格维度（`style: true` 才启用）
+### 关注点配置
+
+`rules` 接收规则 ID 数组，**省略时默认启用全部内置关注点**。未知 ID 会忽略；空数组表示不启用任何关注点。旧配置仍可使用 `style: false`，仅在未提供 `rules` 时排除 `style`；新配置建议只使用 `rules`。
+
+```yaml
+rules:
+  - binding
+  - contract
+  - state
+  - concurrency
+  - security
+```
+
+所有内置规则都要求 finding 仍然引用 diff 的 `+`/`-` 行；Roslyn 类型源码、符号、诊断、引用和项目加载信息只用于理解，不会放宽 evidence 契约。规则越多不代表能证明更多：上下文不足时必须弃权。
+
+### style 维度
 
 只收类型论里可判定的四条，**severity 固定 `minor`，永远不翻转裁决、不触发 steer**（宿主在归一化时强制 clamp，不依赖判官听话）：
 
@@ -163,7 +187,8 @@ desktop 走桌面端插件管理，或手工改 profile 后 `pnpm install`（见
 | `maxFixRounds` | `1` | 每回合自动返工上限，0 仅提示，最大 3；非法值回退到 1 |
 | `steer` | `true` | 有问题时是否 steer 主 agent 先修 |
 | `falsify` | `true` | 用判官自己的证据反驳它（含 evidence 引文校验；只降级，不删除） |
-| `style` | `false` | 是否附加四条形式化风格检查（固定 minor，不阻塞） |
+| `rules` | 全部内置规则 | 启用的关注点 ID 数组；省略时默认全选，空数组关闭全部关注点 |
+| `style` | `true`（兼容别名） | 仅在未设置 `rules` 时，`false` 表示排除 `style`；新配置请使用 `rules` |
 | `csharp.enabled` | `true` | 是否为 C# 改动附上 Roslyn 语义上下文 |
 | `csharp.analyzerPath` | `''` | 显式 dll/exe 路径；空则自动发现 `tools/CSharpContext` 下的发布/构建产物，相对路径按插件根目录解析 |
 | `csharp.dotnetPath` | `''` | 运行 dll 的 dotnet 宿主；空则用 PATH 上的 `dotnet` |

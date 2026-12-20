@@ -9,7 +9,9 @@ import {
   extractUserRequest,
   injectionOf,
   languageOf,
+  FINDING_RULES,
   normalizeFindings,
+  normalizeRuleSelection,
   parseArguments,
   verdictOf,
 } from '../lib/core.js'
@@ -142,8 +144,8 @@ test('审计提示包含 checklist 与全部改动', () => {
     userText: '修 worker',
     changes: [{ file: 'src/a.ts', tool: 'edit', added: 'const x = 1', removed: 'const x = 2' }],
   })
-  assert.ok(prompt.includes('资源线性'))
-  assert.ok(prompt.includes('效应'))
+  assert.ok(prompt.includes('资源是否恰好释放一次'))
+  assert.ok(prompt.includes('可能失败的操作'))
   assert.ok(prompt.includes('src/a.ts'))
   assert.ok(prompt.includes('const x = 1'))
   assert.ok(prompt.includes('修 worker'))
@@ -239,10 +241,22 @@ test('输出 schema 强制 findings 数组与 evidence 字段', () => {
 
 test('style 清单只在开启时进入提示', () => {
   const input = { userText: 'x', changes: [{ file: 'a.ts', tool: 'edit', language: 'typescript', added: 'let a = 1', removed: null }] }
-  assert.ok(!auditPrompt(input).includes('未使用绑定'))
-  const withStyle = auditPrompt(input, { style: true })
-  assert.ok(withStyle.includes('未使用绑定'))
-  assert.ok(withStyle.includes('总函数'))
+  assert.ok(auditPrompt(input).includes('未使用绑定'))
+  const withoutStyle = auditPrompt(input, { rules: FINDING_RULES.filter(id => id !== 'style') })
+  assert.ok(!withoutStyle.includes('未使用绑定'))
+  assert.ok(!withoutStyle.includes('总函数'))
+})
+
+test('关注点默认全选，也可按 rules 数组裁剪并忽略未知项', () => {
+  const input = { userText: 'x', changes: [{ file: 'a.ts', tool: 'edit', language: 'typescript', added: 'await run()', removed: null }] }
+  const all = auditPrompt(input)
+  assert.match(all, /并发、取消、超时/)
+  assert.match(all, /公开 API、配置、协议/)
+  const selected = auditPrompt(input, { rules: ['effect', 'security', 'not-a-rule'] })
+  assert.match(selected, /可能失败的操作/)
+  assert.match(selected, /外部输入、权限/)
+  assert.doesNotMatch(selected, /资源是否恰好释放一次/)
+  assert.deepEqual(normalizeRuleSelection(['security', 'effect', 'unknown']), ['effect', 'security'])
 })
 
 test('normalizeFindings 接受 style 规则', () => {

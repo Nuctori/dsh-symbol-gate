@@ -187,18 +187,19 @@ const styleFinding = {
   fix: '删除',
 }
 
-test('style 默认关闭:提示里没有风格清单', async () => {
+test('关注点默认全选:提示包含风格与扩展关注点', async () => {
   const agent = makeAgent(CHANGED)
   const { ctx, handlers, calls } = makeCtx({ findings: [] })
   apply(ctx)
   await fire(handlers, agent)
-  assert.ok(!calls[0].request.messages[0].content[0].text.includes('未使用绑定'))
+  assert.ok(calls[0].request.messages[0].content[0].text.includes('未使用绑定'))
+  assert.ok(calls[0].request.messages[0].content[0].text.includes('并发、取消、超时'))
 })
 
 test('只有 style 发现时不注入', async () => {
   const agent = makeAgent(CHANGED)
   const { ctx, handlers } = makeCtx({ findings: [styleFinding] })
-  apply(ctx, { style: true })
+  apply(ctx, { rules: ['style'] })
   await fire(handlers, agent)
   assert.equal(agent.injected.length, 0)
 })
@@ -206,7 +207,7 @@ test('只有 style 发现时不注入', async () => {
 test('style 开启且同时有 blocker 时,风格项单独成段', async () => {
   const agent = makeAgent(CHANGED)
   const { ctx, handlers, calls } = makeCtx({ findings: [finding('blocker'), styleFinding] })
-  apply(ctx, { style: true })
+  apply(ctx, { rules: ['effect', 'style'] })
   await fire(handlers, agent)
   assert.ok(calls[0].request.messages[0].content[0].text.includes('未使用绑定'))
   assert.equal(agent.injected.length, 1)
